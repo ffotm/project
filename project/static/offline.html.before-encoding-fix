@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1e3a8a">
+<title>ClasseNote - Hors connexion</title>
+<style>
+body {
+    font-family: Arial, sans-serif;
+    background: #f5f7fb;
+    color: #1e293b;
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    margin: 0;
+    text-align: center;
+}
+main {
+    max-width: 420px;
+    padding: 30px;
+}
+h1 { color: #1e3a8a; }
+p { line-height: 1.7; }
+</style>
+</head>
+<body>
+<main>
+<h1>ClasseNote</h1>
+<h2>Vous ?tes hors connexion</h2>
+<p>Une connexion Internet est n?cessaire pour acc?der aux donn?es et effectuer des modifications.</p>
+<p>Reconnectez-vous puis actualisez la page.</p>
+</main>
+</body>
+</html>

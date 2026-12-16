@@ -1,0 +1,327 @@
+
+{% extends "base.html" %}
+
+{% block title %}Rapports | ClasseNote{% endblock %}
+{% block page_name %}Rapports{% endblock %}
+
+{% block extra_css %}
+<style>
+    .reports-page {
+        display: flex;
+        flex-direction: column;
+        gap: 24px;
+    }
+
+    .reports-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 16px;
+        flex-wrap: wrap;
+    }
+
+    .reports-header h2 {
+        margin: 0 0 6px;
+        font-size: 22px;
+    }
+
+    .reports-header p {
+        margin: 0;
+        color: var(--text-secondary);
+    }
+
+    .report-card {
+        background: var(--card-bg, var(--surface));
+        border: 1px solid var(--border-color, var(--border));
+        border-radius: 14px;
+        padding: 22px;
+    }
+
+    .report-filter {
+        display: flex;
+        align-items: end;
+        gap: 14px;
+        flex-wrap: wrap;
+    }
+
+    .report-filter .field {
+        flex: 1;
+        min-width: 220px;
+    }
+
+    .report-filter label {
+        display: block;
+        margin-bottom: 8px;
+        font-weight: 600;
+    }
+
+    .report-filter select {
+        width: 100%;
+        padding: 12px;
+        border: 1px solid var(--border-color, var(--border));
+        border-radius: 9px;
+        background: var(--input-bg, var(--surface));
+        color: var(--text-primary);
+    }
+
+    .report-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 12px 17px;
+        border: 0;
+        border-radius: 9px;
+        background: #2563eb;
+        color: white;
+        text-decoration: none;
+        font-weight: 600;
+        cursor: pointer;
+    }
+
+    .report-btn:hover {
+        opacity: .9;
+    }
+
+    .report-table-wrapper {
+        overflow-x: auto;
+    }
+
+    .report-table {
+        width: 100%;
+        border-collapse: collapse;
+        min-width: 850px;
+    }
+
+    .report-table th,
+    .report-table td {
+        padding: 14px 12px;
+        text-align: left;
+        border-bottom: 1px solid var(--border-color, var(--border));
+    }
+
+    .report-table th {
+        color: var(--text-secondary);
+        font-size: 12px;
+        text-transform: uppercase;
+        white-space: nowrap;
+    }
+
+    .report-table td {
+        font-size: 14px;
+    }
+
+    .report-table tr:last-child td {
+        border-bottom: none;
+    }
+
+    .average {
+        font-weight: 700;
+        color: #2563eb;
+    }
+
+    .empty-report {
+        text-align: center;
+        padding: 35px 15px;
+        color: var(--text-secondary);
+    }
+
+    .report-section-title {
+        margin: 0 0 18px;
+        font-size: 17px;
+    }
+    .report-stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 18px;
+}
+
+.report-stat {
+    background: var(--card-bg, var(--surface));
+    border: 1px solid var(--border-color, var(--border));
+    border-radius: 14px;
+    padding: 22px;
+}
+
+.report-stat span {
+    display: block;
+    color: var(--text-secondary);
+    font-size: 13px;
+    margin-bottom: 10px;
+}
+
+.report-stat strong {
+    font-size: 27px;
+    color: var(--text-primary);
+}
+
+@media (max-width: 700px) {
+    .report-stats {
+        grid-template-columns: 1fr;
+    }
+}
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="reports-page">
+
+    <div class="reports-header">
+        <div>
+            <h2>Rapports académiques</h2>
+            <p>Consultez les résultats et les absences de vos étudiants.</p>
+        </div>
+
+        {% if selected_module %}
+        <a href="{{ url_for('export_report', module_id=selected_module.id) }}"
+           class="report-btn">
+            Exporter vers Excel
+        </a>
+        {% endif %}
+    </div>
+
+    <div class="report-card">
+        <form method="GET" action="{{ url_for('reports') }}"
+              class="report-filter">
+
+            <div class="field">
+                <label for="module_id">Sélectionner un module</label>
+
+                <select name="module_id" id="module_id" required>
+                    <option value="">Choisir un module</option>
+
+                    {% for module in modules %}
+                    <option value="{{ module.id }}"
+                        {% if selected_module and selected_module.id == module.id %}
+                        selected
+                        {% endif %}>
+                        {{ module.name }}
+                    </option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <button type="submit" class="report-btn">
+                Afficher le rapport
+            </button>
+        </form>
+    </div>
+
+    {% if selected_module %}
+    {% set stats = namespace(
+    total_students=0,
+    total_absences=0,
+    average_sum=0,
+    average_count=0
+) %}
+
+{% for row in report_rows %}
+    {% set stats.total_students = stats.total_students + 1 %}
+    {% set stats.total_absences = stats.total_absences + row.total_absences %}
+
+    {% if row.average is not none %}
+        {% set stats.average_sum = stats.average_sum + row.average %}
+        {% set stats.average_count = stats.average_count + 1 %}
+    {% endif %}
+{% endfor %}
+
+<div class="report-stats">
+
+    <div class="report-stat">
+        <span>Total des étudiants</span>
+        <strong>{{ stats.total_students }}</strong>
+    </div>
+
+    <div class="report-stat">
+        <span>Moyenne générale</span>
+        <strong>
+            {% if stats.average_count > 0 %}
+                {{ "%.2f"|format(stats.average_sum / stats.average_count) }}/20
+            {% else %}
+                —
+            {% endif %}
+        </strong>
+    </div>
+
+    <div class="report-stat">
+        <span>Total des absences</span>
+        <strong>{{ stats.total_absences }}</strong>
+    </div>
+
+</div>
+
+    <div class="report-card">
+        <h3 class="report-section-title">
+            Bilan du module : {{ selected_module.name }}
+        </h3>
+
+        {% if report_rows %}
+        <div class="report-table-wrapper">
+            <table class="report-table">
+                <thead>
+                    <tr>
+                        <th>Matricule</th>
+                        <th>Étudiant</th>
+                        <th>Groupe</th>
+                        <th>Moyenne</th>
+                        <th>Séances</th>
+                        <th>Absences</th>
+                        <th>Justifiées</th>
+                        <th>Non justifiées</th>
+                        <th>Détails</th>
+                    </tr>
+                </thead>
+
+                <tbody>
+                    {% for row in report_rows %}
+                    <tr>
+                        <td>{{ row.student.matricule }}</td>
+
+                        <td>
+                            {{ row.student.last_name }}
+                            {{ row.student.first_name }}
+                        </td>
+
+                        <td>{{ row.enrollment.group_name }}</td>
+
+                        <td class="average">
+                            {% if row.average is not none %}
+                                {{ row.average }}/20
+                            {% else %}
+                                —
+                            {% endif %}
+                        </td>
+
+                        <td>{{ row.total_sessions }}</td>
+                        <td>{{ row.total_absences }}</td>
+                        <td>{{ row.justified }}</td>
+                        <td>{{ row.unjustified }}</td>
+                        <td>
+    <a href="{{ url_for('student_report', enrollment_id=row.enrollment.id) }}"
+       class="report-btn">
+        Voir
+    </a>
+</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        {% else %}
+        <div class="empty-report">
+            Aucun étudiant n'est inscrit à ce module.
+        </div>
+        {% endif %}
+    </div>
+
+    {% else %}
+
+    <div class="report-card empty-report">
+        <h3>Aucun module sélectionné</h3>
+        <p>Sélectionnez un module pour consulter son rapport académique.</p>
+    </div>
+
+    {% endif %}
+
+</div>
+{% endblock %}

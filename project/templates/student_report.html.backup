@@ -1,0 +1,359 @@
+
+{% extends "base.html" %}
+
+{% block title %}Rapport étudiant | ClasseNote{% endblock %}
+{% block page_name %}Rapport étudiant{% endblock %}
+
+{% block extra_css %}
+<style>
+    .student-report-page {
+        display: flex;
+        flex-direction: column;
+        gap: 22px;
+    }
+
+    .student-report-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 15px;
+    }
+
+    .student-report-header h2 {
+        margin: 0 0 6px;
+        font-size: 23px;
+    }
+
+    .student-report-header p {
+        margin: 0;
+        color: var(--text-secondary);
+    }
+
+    .report-card {
+        background: var(--card-bg, var(--surface));
+        border: 1px solid var(--border-color, var(--border));
+        border-radius: 14px;
+        padding: 22px;
+    }
+
+    .report-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: 15px;
+    }
+
+    .report-info {
+        padding: 15px;
+        background: var(--background);
+        border-radius: 10px;
+    }
+
+    .report-info span {
+        display: block;
+        color: var(--text-secondary);
+        font-size: 13px;
+        margin-bottom: 7px;
+    }
+
+    .report-info strong {
+        font-size: 17px;
+        color: var(--text-primary);
+    }
+
+    .report-section-title {
+        font-size: 17px;
+        margin: 0 0 18px;
+    }
+
+    .report-table-wrapper {
+        overflow-x: auto;
+    }
+
+    .report-table {
+        width: 100%;
+        min-width: 600px;
+        border-collapse: collapse;
+    }
+
+    .report-table th,
+    .report-table td {
+        padding: 13px 12px;
+        text-align: left;
+        border-bottom: 1px solid var(--border-color, var(--border));
+    }
+
+    .report-table th {
+        color: var(--text-secondary);
+        font-size: 12px;
+        text-transform: uppercase;
+        white-space: nowrap;
+    }
+
+    .report-table td {
+        font-size: 14px;
+    }
+
+    .status {
+        display: inline-block;
+        padding: 5px 10px;
+        border-radius: 20px;
+        font-size: 12px;
+        font-weight: 600;
+    }
+
+    .present {
+        background: #dcfce7;
+        color: #166534;
+    }
+
+    .absent {
+        background: #fee2e2;
+        color: #991b1b;
+    }
+
+    .decision {
+        font-size: 18px;
+        font-weight: 700;
+    }
+
+    .decision-success {
+        color: #16a34a;
+    }
+
+    .decision-danger {
+        color: #dc2626;
+    }
+
+    .decision-neutral {
+        color: var(--text-secondary);
+    }
+
+    .report-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 10px 16px;
+        border-radius: 9px;
+        background: #2563eb;
+        color: white;
+        text-decoration: none;
+        font-weight: 600;
+    }
+
+    .empty-message {
+        text-align: center;
+        padding: 25px;
+        color: var(--text-secondary);
+    }
+
+    @media (max-width: 600px) {
+        .report-card {
+            padding: 16px;
+        }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="student-report-page">
+
+    <div class="student-report-header">
+        <div>
+            <h2>Rapport académique</h2>
+            <p>
+                {{ report.student.last_name }}
+                {{ report.student.first_name }}
+                — {{ report.enrollment.module.name }}
+            </p>
+        </div>
+
+        <a href="{{ url_for('reports', module_id=report.enrollment.module_id) }}"
+           class="report-btn">
+            Retour aux rapports
+        </a>
+    </div>
+
+    <!-- INFORMATIONS ÉTUDIANT -->
+    <div class="report-card">
+        <h3 class="report-section-title">Informations de l'étudiant</h3>
+
+        <div class="report-grid">
+            <div class="report-info">
+                <span>Matricule</span>
+                <strong>{{ report.student.matricule }}</strong>
+            </div>
+
+            <div class="report-info">
+                <span>Nom et prénom</span>
+                <strong>
+                    {{ report.student.last_name }}
+                    {{ report.student.first_name }}
+                </strong>
+            </div>
+
+            <div class="report-info">
+                <span>Module</span>
+                <strong>{{ report.enrollment.module.name }}</strong>
+            </div>
+
+            <div class="report-info">
+                <span>Groupe</span>
+                <strong>{{ report.enrollment.group_name }}</strong>
+            </div>
+        </div>
+    </div>
+
+    <!-- NOTES -->
+    <div class="report-card">
+        <h3 class="report-section-title">Résultats académiques</h3>
+
+        <div class="report-grid">
+            <div class="report-info">
+                <span>Note TD</span>
+                <strong>
+                    {% if report.grade and report.grade.td_grade is not none %}
+                        {{ report.grade.td_grade }}/20
+                    {% else %}
+                        —
+                    {% endif %}
+                </strong>
+            </div>
+
+            <div class="report-info">
+                <span>Note TP</span>
+                <strong>
+                    {% if report.grade and report.grade.tp_grade is not none %}
+                        {{ report.grade.tp_grade }}/20
+                    {% else %}
+                        —
+                    {% endif %}
+                </strong>
+            </div>
+
+            <div class="report-info">
+                <span>Note examen</span>
+                <strong>
+                    {% if report.grade and report.grade.exam_grade is not none %}
+                        {{ report.grade.exam_grade }}/20
+                    {% else %}
+                        —
+                    {% endif %}
+                </strong>
+            </div>
+
+            <div class="report-info">
+                <span>Moyenne</span>
+                <strong>
+                    {% if report.average is not none %}
+                        {{ report.average }}/20
+                    {% else %}
+                        Non calculée
+                    {% endif %}
+                </strong>
+            </div>
+        </div>
+    </div>
+
+    <!-- ABSENCES -->
+    <div class="report-card">
+        <h3 class="report-section-title">Bilan des présences</h3>
+
+        <div class="report-grid">
+            <div class="report-info">
+                <span>Total des séances</span>
+                <strong>{{ report.total_sessions }}</strong>
+            </div>
+
+            <div class="report-info">
+                <span>Absences</span>
+                <strong>{{ report.total_absences }}</strong>
+            </div>
+
+            <div class="report-info">
+                <span>Absences justifiées</span>
+                <strong>{{ report.justified }}</strong>
+            </div>
+
+            <div class="report-info">
+                <span>Absences non justifiées</span>
+                <strong>{{ report.unjustified }}</strong>
+            </div>
+        </div>
+    </div>
+
+    <!-- DÉCISION -->
+    <div class="report-card">
+        <h3 class="report-section-title">Décision finale</h3>
+
+        <div class="decision
+            {% if report.decision == 'Admis' %}
+                decision-success
+            {% elif report.decision == 'Ajourné' %}
+                decision-danger
+            {% else %}
+                decision-neutral
+            {% endif %}">
+            {{ report.decision }}
+        </div>
+
+        <p style="color: var(--text-secondary); margin-bottom: 0;">
+            Décision calculée à partir de la moyenne disponible.
+        </p>
+    </div>
+
+    <!-- HISTORIQUE DES SÉANCES -->
+    <div class="report-card">
+        <h3 class="report-section-title">Historique des séances</h3>
+
+        {% if report.records %}
+        <div class="report-table-wrapper">
+            <table class="report-table">
+                <thead>
+                    <tr>
+                        <th>Date</th>
+                        <th>Type de séance</th>
+                        <th>Statut</th>
+                        <th>Justification</th>
+                    </tr>
+                </thead>
+
+                <tbody>
+                    {% for record in report.records %}
+                    <tr>
+                        <td>{{ record.session.session_date.strftime('%d/%m/%Y') }}</td>
+
+                        <td>{{ record.session.session_type }}</td>
+
+                        <td>
+                            {% if record.is_present %}
+                                <span class="status present">Présent</span>
+                            {% else %}
+                                <span class="status absent">Absent</span>
+                            {% endif %}
+                        </td>
+
+                        <td>
+                            {% if not record.is_present and record.justification %}
+                                {{ record.justification.reason }}
+                            {% elif not record.is_present %}
+                                Non justifiée
+                            {% else %}
+                                —
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        {% else %}
+        <div class="empty-message">
+            Aucune séance enregistrée pour cet étudiant.
+        </div>
+        {% endif %}
+    </div>
+
+</div>
+{% endblock %}
