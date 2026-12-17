@@ -6,7 +6,6 @@ import shutil
 import unicodedata
 import math
 import requests
-from supabase import create_client
 ALLOWED_ATTENDANCE_EXTENSIONS = {'png', 'jpg', 'jpeg'}
 from difflib import SequenceMatcher
 from io import BytesIO
@@ -3160,115 +3159,137 @@ def send_attendance_image_to_gemini(
     session_type
 ):
     """
-    Upload an attendance image to private Supabase Storage,
-    send its temporary signed URL to Activepieces,
-    and receive Gemini's recognized student names.
+    Send an attendance sheet photo straight to the Gemini API and
+    return the handwritten student names it reads.
     """
+    import base64
+    import time
+    import json as json_lib
 
-    webhook_url = os.environ.get('CLASSENOTE_WEBHOOK_URL')
-    supabase_url = os.environ.get('SUPABASE_URL')
-    supabase_key = os.environ.get('SUPABASE_SERVICE_KEY')
+    api_key = os.environ.get('GEMINI_API_KEY', '').strip()
+    model = os.environ.get('GEMINI_MODEL', 'gemini-3.8-flash').strip()
 
-    if not webhook_url or not supabase_url or not supabase_key:
-        raise RuntimeError(
-            'Configuration Supabase ou Activepieces manquante.'
-        )
-
-    supabase = create_client(supabase_url, supabase_key)
+    if not api_key:
+        raise RuntimeError('GEMINI_API_KEY manquante.')
 
     extension = os.path.splitext(original_filename)[1].lower()
 
-    mime_types = {
+    mime_type = {
         '.jpg': 'image/jpeg',
         '.jpeg': 'image/jpeg',
         '.png': 'image/png'
-    }
-
-    mime_type = mime_types.get(extension)
+    }.get(extension)
 
     if not mime_type:
         raise ValueError('Format image non autorisé.')
 
-    storage_path = (
-        f"scans/{request_id}/"
-        f"{uuid.uuid4().hex}{extension}"
+    started = time.time()
+
+    # Shrink and auto-rotate the photo: far less to upload, same readability.
+    try:
+        from PIL import Image, ImageOps
+        from io import BytesIO as _BytesIO
+
+        with Image.open(image_path) as img:
+            img = ImageOps.exif_transpose(img)
+            img.thumbnail((1800, 1800))
+
+            if img.mode != 'RGB':
+                img = img.convert('RGB')
+
+            buffer = _BytesIO()
+            img.save(buffer, format='JPEG', quality=85)
+            image_bytes = buffer.getvalue()
+            mime_type = 'image/jpeg'
+
+    except Exception:
+        with open(image_path, 'rb') as image_file:
+            image_bytes = image_file.read()
+
+    image_b64 = base64.b64encode(image_bytes).decode('ascii')
+    prepared = time.time()
+
+    prompt = (
+        "This is a photo of a handwritten attendance sheet "
+        f"(module: {module_name}, group: {group_name}, "
+        f"date: {session_date}, type: {session_type}). "
+        "List every student name written on it, one entry per student, "
+        "exactly as written (first name and last name, keep accents). "
+        "Ignore headers, titles, dates, signatures, numbers, table lines "
+        "and teacher names. If a name is hard to read, still give your "
+        "best reading and set uncertain to true. Never invent names. "
+        "Return ONLY JSON in this form: "
+        '{"students": [{"name": "Full Name", "uncertain": false}]}'
     )
 
-    # Read the uploaded image.
-    with open(image_path, 'rb') as image_file:
-        image_bytes = image_file.read()
-
-    # Upload the image to the private Supabase bucket.
-    supabase.storage.from_('attendance-sheets').upload(
-        storage_path,
-        image_bytes,
-        file_options={
-            'content-type': mime_type,
-            'upsert': 'false'
-        }
+    url = (
+        'https://generativelanguage.googleapis.com/v1beta/models/'
+        f'{model}:generateContent'
     )
 
-    # Generate a temporary signed URL.
-    signed_result = (
-        supabase.storage
-        .from_('attendance-sheets')
-        .create_signed_url(storage_path, 600)
-    )
-
-    signed_url = (
-        signed_result.get('signedURL')
-        or signed_result.get('signedUrl')
-    )
-
-    if not signed_url:
-        raise RuntimeError(
-            'Impossible de créer le lien temporaire de la photo.'
+    def call_gemini(generation_config):
+        return requests.post(
+            url,
+            headers={
+                'x-goog-api-key': api_key,
+                'Content-Type': 'application/json'
+            },
+            json={
+                'contents': [{
+                    'parts': [
+                        {'text': prompt},
+                        {'inline_data': {
+                            'mime_type': mime_type,
+                            'data': image_b64
+                        }}
+                    ]
+                }],
+                'generationConfig': generation_config
+            },
+            timeout=120
         )
 
-    # Normalize relative signed URLs if returned by the SDK.
-    if signed_url.startswith('/storage/v1/'):
-        signed_url = supabase_url.rstrip('/') + signed_url
+    # Low thinking = much faster. If the model rejects it, retry without.
+    response = call_gemini({
+        'responseMimeType': 'application/json',
+        'thinkingConfig': {'thinkingLevel': 'low'}
+    })
 
-    elif signed_url.startswith('/'):
-        signed_url = (
-            supabase_url.rstrip('/')
-            + '/storage/v1'
-            + signed_url
-        )
+    if response.status_code == 400:
+        response = call_gemini({'responseMimeType': 'application/json'})
 
-    # Send the image URL and session information to Activepieces.
-    payload = {
-        'request_id': request_id,
-        'image_url': signed_url,
-        'filename': secure_filename(original_filename),
-        'module_name': module_name,
-        'group_name': group_name,
-        'session_date': session_date,
-        'session_type': session_type
-    }
+    finished = time.time()
 
-    response = requests.post(
-        webhook_url,
-        json=payload,
-        timeout=180
+    app.logger.warning(
+        'scan timing: prep %.1fs, gemini %.1fs, sent %d KB, model %s',
+        prepared - started,
+        finished - prepared,
+        len(image_bytes) // 1024,
+        model
     )
 
     response.raise_for_status()
 
     try:
-        result = response.json()
-    except ValueError as error:
+        data = response.json()
+        parts = data['candidates'][0]['content']['parts']
+        text = ''.join(part.get('text', '') for part in parts).strip()
+    except (ValueError, KeyError, IndexError, TypeError) as error:
         raise RuntimeError(
-            'Activepieces n’a pas retourné une réponse JSON valide.'
+            'Réponse Gemini invalide ou vide.'
         ) from error
 
-    if not isinstance(result, dict) or result.get('success') is not True:
-        raise RuntimeError(
-            'La reconnaissance Gemini a échoué ou '
-            'la réponse Activepieces est invalide.'
-        )
+    # Remove ```json fences if the model added them.
+    text = re.sub(r'^```(?:json)?\s*|\s*```$', '', text).strip()
 
-    students = result.get('students')
+    try:
+        result = json_lib.loads(text)
+    except ValueError as error:
+        raise RuntimeError(
+            'Gemini n’a pas retourné un JSON valide.'
+        ) from error
+
+    students = result.get('students') if isinstance(result, dict) else result
 
     if not isinstance(students, list):
         raise RuntimeError(
@@ -3279,6 +3300,9 @@ def send_attendance_image_to_gemini(
 
     for student in students:
 
+        if isinstance(student, str):
+            student = {'name': student}
+
         if not isinstance(student, dict):
             continue
 
@@ -3287,9 +3311,7 @@ def send_attendance_image_to_gemini(
         if not name:
             continue
 
-        uncertain_value = student.get('uncertain', False)
-
-        uncertain = uncertain_value in (
+        uncertain = student.get('uncertain', False) in (
             True, 1, 'true', 'True', 'TRUE'
         )
 
