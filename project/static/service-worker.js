@@ -21,7 +21,7 @@ self.addEventListener("activate", event => {
         caches.keys().then(keys =>
             Promise.all(
                 keys.filter(key => key !== CACHE_NAME)
-                    .map(key => caches.delete(key))
+                .map(key => caches.delete(key))
             )
         )
     );
@@ -40,19 +40,20 @@ self.addEventListener("fetch", event => {
     // Never cache authenticated pages or private application data.
     if (request.mode === "navigate") {
         event.respondWith(
-            fetch(request).catch(async () => {
+            fetch(request).catch(async() => {
                 return await caches.match("/static/offline.html");
             })
         );
         return;
     }
 
-    // Cache only the explicitly listed static files.
     if (STATIC_FILES.includes(url.pathname)) {
         event.respondWith(
-            caches.match(request).then(cached => {
-                return cached || fetch(request);
-            })
+            fetch(request).then(res => {
+                const copy = res.clone();
+                caches.open(CACHE_NAME).then(c => c.put(request, copy));
+                return res;
+            }).catch(() => caches.match(request))
         );
     }
 });
