@@ -65,7 +65,8 @@
         margin-bottom: 8px;
     }
 
-    .grades-field select {
+    .grades-field select,
+    .grades-field input {
         width: 100%;
         padding: 11px 12px;
         border: 1px solid var(--border);
@@ -77,8 +78,63 @@
         outline: none;
     }
 
-    .grades-field select:focus {
+    .grades-field select:focus,
+    .grades-field input:focus {
         border-color: #3b82f6;
+    }
+
+    .grades-filter-submit {
+        align-self: end;
+        padding: 11px 14px;
+        border: 0;
+        border-radius: 9px;
+        background: #2563eb;
+        color: #fff;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+    }
+
+    .spreadsheet-actions {
+        display: flex;
+        align-items: flex-end;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin: 18px 0;
+        padding: 14px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--surface);
+    }
+
+    .spreadsheet-actions form {
+        display: flex;
+        align-items: flex-end;
+        flex-wrap: wrap;
+        gap: 10px;
+    }
+
+    .spreadsheet-actions input[type="file"] {
+        max-width: 260px;
+        color: var(--text);
+        font-size: 12px;
+    }
+
+    .spreadsheet-actions a,
+    .spreadsheet-actions button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 38px;
+        padding: 9px 13px;
+        border: 0;
+        border-radius: 8px;
+        background: #2563eb;
+        color: white;
+        font-size: 12px;
+        font-weight: 650;
+        text-decoration: none;
+        cursor: pointer;
     }
 
     .grades-panel {
@@ -284,23 +340,59 @@
               class="grades-filters">
 
             <div class="grades-field">
+                <label for="grades_year_filter">Année</label>
+                <input
+                    type="search"
+                    id="grades_year_filter"
+                    name="academic_year"
+                    list="gradesYearOptions"
+                    value="{{ selected_academic_year }}"
+                    placeholder="Toutes les années"
+                >
+            </div>
+
+            <div class="grades-field">
+                <label for="grades_speciality_filter">Spécialité</label>
+                <input
+                    type="search"
+                    id="grades_speciality_filter"
+                    name="speciality"
+                    list="gradesSpecialityOptions"
+                    value="{{ selected_speciality }}"
+                    placeholder="Toutes les spécialités"
+                >
+            </div>
+
+            <div class="grades-field">
                 <label for="module_id">Module</label>
 
                 <select name="module_id" id="module_id"
-                        onchange="this.form.submit()" required>
+                        onchange="this.form.submit()">
 
                     <option value="">Choisir un module</option>
 
                     {% for module in modules %}
                         <option value="{{ module.id }}"
                             {% if selected_module_id == module.id %}selected{% endif %}>
-                            {{ module.name }} ({{ module.code }})
+                                {{ module.name }} ({{ module.code }}) ·
+                                {{ module.academic_year or 'Année non définie' }} ·
+                                {{ module.speciality or 'Spécialité non définie' }}
                         </option>
                     {% endfor %}
 
                 </select>
             </div>
 
+            <datalist id="gradesYearOptions">
+                {% for option in academic_year_options %}
+                    <option value="{{ option }}"></option>
+                {% endfor %}
+            </datalist>
+            <datalist id="gradesSpecialityOptions">
+                {% for option in speciality_options %}
+                    <option value="{{ option }}"></option>
+                {% endfor %}
+            </datalist>
 
             <div class="grades-field">
                 <label for="group_name">Groupe</label>
@@ -321,6 +413,8 @@
                 </select>
             </div>
 
+            <button type="submit" class="grades-filter-submit">Filtrer</button>
+
         </form>
 
     </section>
@@ -333,7 +427,11 @@
             <div class="grades-panel-header">
                 <div>
                     <h2>{{ selected_module.name }}</h2>
-                    <p>Groupe : {{ selected_group }} · Notes sur 20</p>
+                    <p>
+                        {{ selected_module.academic_year or 'Année non définie' }} ·
+                        {{ selected_module.speciality or 'Spécialité non définie' }} ·
+                        Groupe : {{ selected_group }} · Notes sur 20
+                    </p>
                 </div>
 
                 <span class="grade-count">
@@ -343,6 +441,31 @@
 
 
             {% if enrollments %}
+
+                <div class="spreadsheet-actions">
+                    <a href="{{ url_for(
+                        'export_grades',
+                        module_id=selected_module.id,
+                        group_name=selected_group
+                    ) }}">
+                        Exporter les notes Excel
+                    </a>
+
+                    <form
+                        method="POST"
+                        action="{{ url_for('import_grades') }}"
+                        enctype="multipart/form-data"
+                    >
+                        <input type="hidden" name="module_id" value="{{ selected_module.id }}">
+                        <input type="hidden" name="group_name" value="{{ selected_group }}">
+                        <input type="file" name="file" accept=".xlsx" required>
+                        <button type="submit">Importer les notes</button>
+                    </form>
+                    <small>
+                        Importer met à jour les étudiants présents dans le fichier;
+                        les autres restent inchangés.
+                    </small>
+                </div>
 
                 <form method="POST" action="{{ url_for('grades') }}">
 

@@ -194,6 +194,52 @@
         text-decoration: underline;
     }
 
+    .students-excel-actions {
+        display: flex;
+        align-items: flex-end;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 16px;
+        padding: 14px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--surface);
+    }
+
+    .students-excel-actions form {
+        display: flex;
+        align-items: flex-end;
+        flex-wrap: wrap;
+        gap: 10px;
+    }
+
+    .students-excel-actions input,
+    .students-excel-actions select {
+        padding: 10px 12px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--card);
+        color: var(--text);
+        font: inherit;
+        font-size: 12px;
+    }
+
+    .students-excel-actions a,
+    .students-excel-actions button {
+        display: inline-flex;
+        align-items: center;
+        min-height: 38px;
+        padding: 9px 13px;
+        border: 0;
+        border-radius: 8px;
+        background: #2563eb;
+        color: white;
+        font-size: 12px;
+        font-weight: 650;
+        text-decoration: none;
+        cursor: pointer;
+    }
+
     .students-table-wrap {
         overflow-x: auto;
     }
@@ -433,7 +479,9 @@
 
                         {% for module in modules %}
                             <option value="{{ module.id }}">
-                                {{ module.name }} ({{ module.code }})
+                                {{ module.name }} ({{ module.code }}) ·
+                                {{ module.academic_year or 'Année non définie' }} ·
+                                {{ module.speciality or 'Spécialité non définie' }}
                             </option>
                         {% endfor %}
                     </select>
@@ -479,18 +527,49 @@
                     value="{{ search }}"
                 >
 
+                <input
+                    type="search"
+                    name="academic_year"
+                    list="studentYearOptions"
+                    placeholder="Année"
+                    aria-label="Filtrer par année"
+                    value="{{ selected_academic_year }}"
+                >
+
+                <input
+                    type="search"
+                    name="speciality"
+                    list="studentSpecialityOptions"
+                    placeholder="Spécialité"
+                    aria-label="Filtrer par spécialité"
+                    value="{{ selected_speciality }}"
+                >
+
                 <select name="module_id">
                     <option value="">Tous les modules</option>
 
                     {% for module in modules %}
                         <option
                             value="{{ module.id }}"
-                            {% if module_filter == module.id %}selected{% endif %}
+                            {% if selected_module_id == module.id %}selected{% endif %}
                         >
-                            {{ module.name }}
+                            {{ module.name }} ·
+                            {{ module.academic_year or 'Année non définie' }} ·
+                            {{ module.speciality or 'Spécialité non définie' }}
                         </option>
                     {% endfor %}
                 </select>
+
+                <datalist id="studentYearOptions">
+                    {% for option in academic_year_options %}
+                        <option value="{{ option }}"></option>
+                    {% endfor %}
+                </datalist>
+                <datalist id="studentSpecialityOptions">
+                    {% for option in speciality_options %}
+                        <option value="{{ option }}"></option>
+                    {% endfor %}
+                </datalist>
 
                 <button type="submit" class="students-search-btn">
                     Rechercher
@@ -502,6 +581,50 @@
 
             </form>
 
+            <div class="students-excel-actions">
+                <a href="{{ url_for(
+                    'export_students',
+                    search=search,
+                    module_id=selected_module_id,
+                    academic_year=selected_academic_year,
+                    speciality=selected_speciality
+                ) }}">
+                    Exporter la liste filtrée
+                </a>
+            </div>
+
+        </div>
+
+        <div class="students-excel-actions">
+            <form
+                method="POST"
+                action="{{ url_for('import_students') }}"
+                enctype="multipart/form-data"
+            >
+                <select name="module_id" aria-label="Module cible" required>
+                    <option value="">Module cible</option>
+                    {% for module in modules %}
+                        <option value="{{ module.id }}">
+                            {{ module.name }} ·
+                            {{ module.academic_year or 'Année non définie' }} ·
+                            {{ module.speciality or 'Spécialité non définie' }}
+                        </option>
+                    {% endfor %}
+                </select>
+                <input
+                    type="text"
+                    name="group_name"
+                    placeholder="Groupe cible"
+                    aria-label="Groupe cible"
+                    required
+                >
+                <input type="file" name="file" accept=".xlsx" required>
+                <button type="submit">Importer les étudiants</button>
+            </form>
+            <small>
+                Colonnes requises : Matricule, Nom, Prénom. Les étudiants manquants
+                seront créés; les inscriptions déjà existantes seront ignorées.
+            </small>
         </div>
 
 
@@ -543,7 +666,9 @@
 
                         <td>
                             <span class="student-module">
-                                {{ enrollment.module.name }}
+                                {{ enrollment.module.name }} ·
+                                {{ enrollment.module.academic_year or 'Année non définie' }} ·
+                                {{ enrollment.module.speciality or 'Spécialité non définie' }}
                             </span>
                         </td>
 

@@ -1,0 +1,7 @@
+{
+    "appId": "com.classenote.app",
+    "appName": "ClasseNote",
+    "webDir": "www",
+    "server": { "url": "https://ffotm.pythonanywhere.com" },
+    "android": { "backgroundColor": "#f5f7fb" }
+}

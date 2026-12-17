@@ -280,6 +280,48 @@
         margin-top: 12px;
     }
 
+    .session-history-list {
+        display: grid;
+        gap: 10px;
+        margin-top: 16px;
+    }
+
+    .session-history-item {
+        padding: 13px;
+        border: 1px solid var(--border);
+        border-radius: 9px;
+        background: var(--surface);
+    }
+
+    .session-history-item strong {
+        color: var(--text);
+        font-size: 13px;
+    }
+
+    .session-history-item p {
+        color: var(--muted);
+        font-size: 12px;
+        margin: 5px 0 0;
+    }
+
+    .session-history-search {
+        display: flex;
+        gap: 9px;
+        flex-wrap: wrap;
+    }
+
+    .session-history-search input {
+        flex: 1;
+        min-width: 180px;
+        padding: 10px 12px;
+        border: 1px solid var(--border);
+        border-radius: 9px;
+        background: var(--surface);
+        color: var(--text);
+        font: inherit;
+        font-size: 12px;
+    }
+
     @media(max-width: 650px) {
         .attendance-card {
             padding: 18px;
@@ -325,12 +367,35 @@
             <div class="attendance-grid">
 
                 <div class="attendance-field">
+                    <label for="attendance_year_filter">Année</label>
+                    <input
+                        type="search"
+                        id="attendance_year_filter"
+                        name="academic_year"
+                        list="attendanceYearOptions"
+                        value="{{ selected_academic_year }}"
+                        placeholder="Toutes les années"
+                    >
+                </div>
+
+                <div class="attendance-field">
+                    <label for="attendance_speciality_filter">Spécialité</label>
+                    <input
+                        type="search"
+                        id="attendance_speciality_filter"
+                        name="speciality"
+                        list="attendanceSpecialityOptions"
+                        value="{{ selected_speciality }}"
+                        placeholder="Toutes les spécialités"
+                    >
+                </div>
+
+                <div class="attendance-field">
                     <label for="module_id">Module</label>
 
                     <select
                         id="module_id"
                         name="module_id"
-                        required
                         onchange="this.form.submit()"
                     >
                         <option value="">Choisir un module</option>
@@ -340,7 +405,9 @@
                                 value="{{ module.id }}"
                                 {% if selected_module_id == module.id %}selected{% endif %}
                             >
-                                {{ module.name }} ({{ module.code }})
+                                {{ module.name }} ({{ module.code }}) ·
+                                {{ module.academic_year or 'Année non définie' }} ·
+                                {{ module.speciality or 'Spécialité non définie' }}
                             </option>
                         {% endfor %}
                     </select>
@@ -372,12 +439,72 @@
 
             </div>
 
+            <datalist id="attendanceYearOptions">
+                {% for option in academic_year_options %}
+                    <option value="{{ option }}"></option>
+                {% endfor %}
+            </datalist>
+            <datalist id="attendanceSpecialityOptions">
+                {% for option in speciality_options %}
+                    <option value="{{ option }}"></option>
+                {% endfor %}
+            </datalist>
+
+            <div class="filter-actions">
+                <button type="submit" class="attendance-btn">Filtrer</button>
+            </div>
+
             <p class="attendance-note">
                 Sélectionnez d'abord un module, puis choisissez le groupe.
             </p>
 
         </form>
     </div>
+
+    <section class="attendance-card">
+        <div class="section-heading">
+            <div class="section-icon">◷</div>
+            <div>
+                <h2>Historique des séances</h2>
+                <p>Recherchez dans les 100 séances les plus récentes selon le module, groupe, date ou type.</p>
+            </div>
+        </div>
+
+        <form method="GET" action="{{ url_for('attendance') }}" class="session-history-search">
+            <input type="hidden" name="module_id" value="{{ selected_module_id or '' }}">
+            <input type="hidden" name="group_name" value="{{ selected_group }}">
+            <input type="hidden" name="academic_year" value="{{ selected_academic_year }}">
+            <input type="hidden" name="speciality" value="{{ selected_speciality }}">
+            <input
+                type="search"
+                name="session_search"
+                value="{{ session_search }}"
+                placeholder="Module, groupe, date ou type de séance"
+                aria-label="Rechercher une séance"
+            >
+            <button type="submit" class="attendance-btn">Rechercher</button>
+        </form>
+
+        <div class="session-history-list">
+            {% for attendance_session in attendance_sessions %}
+                <article class="session-history-item">
+                    <strong>
+                        {{ attendance_session.session_date.strftime('%d/%m/%Y') }} ·
+                        {{ attendance_session.module.name }} ·
+                        {{ attendance_session.session_type }}
+                    </strong>
+                    <p>
+                        {{ attendance_session.module.academic_year or 'Année non définie' }} ·
+                        {{ attendance_session.module.speciality or 'Spécialité non définie' }} ·
+                        Groupe {{ attendance_session.group_name }} ·
+                        {{ attendance_session.records|length }} présence(s) enregistrée(s)
+                    </p>
+                </article>
+            {% else %}
+                <p class="attendance-note">Aucune séance ne correspond à ces filtres.</p>
+            {% endfor %}
+        </div>
+    </section>
 
 
     {% if selected_module and selected_group %}
@@ -406,7 +533,10 @@
                         <div>
                             <h2>Liste des étudiants</h2>
                             <p style="color:var(--muted);font-size:12px;margin-top:5px;">
-                                {{ selected_module.name }} · Groupe {{ selected_group }}
+                                {{ selected_module.name }} ·
+                                {{ selected_module.academic_year or 'Année non définie' }} ·
+                                {{ selected_module.speciality or 'Spécialité non définie' }} ·
+                                Groupe {{ selected_group }}
                             </p>
                         </div>
 
@@ -530,6 +660,92 @@
                 </div>
 
             </form>
+
+            <section class="attendance-card">
+                <div class="section-heading">
+                    <div class="section-icon">⇅</div>
+                    <div>
+                        <h2>Importer ou exporter les présences</h2>
+                        <p>
+                            Le fichier exporté contient le matricule de chaque étudiant.
+                            À l’import, seules les lignes avec un statut Présent ou Absent
+                            sont enregistrées; les autres étudiants restent inchangés.
+                        </p>
+                    </div>
+                </div>
+
+                <div class="attendance-grid">
+                    <form method="GET" action="{{ url_for('export_attendance') }}">
+                        <input type="hidden" name="module_id" value="{{ selected_module.id }}">
+                        <input type="hidden" name="group_name" value="{{ selected_group }}">
+
+                        <div class="attendance-field">
+                            <label for="export_session_date">Date de la séance</label>
+                            <input
+                                type="date"
+                                id="export_session_date"
+                                name="session_date"
+                                value="{{ today }}"
+                                required
+                            >
+                        </div>
+                        <div class="attendance-field" style="margin-top:12px;">
+                            <label for="export_session_type">Type de séance</label>
+                            <select id="export_session_type" name="session_type" required>
+                                <option value="">Choisir le type</option>
+                                <option value="Cours">Cours</option>
+                                <option value="TD">TD</option>
+                                <option value="TP">TP</option>
+                            </select>
+                        </div>
+                        <button type="submit" class="attendance-btn" style="margin-top:14px;">
+                            Exporter le modèle Excel
+                        </button>
+                    </form>
+
+                    <form
+                        method="POST"
+                        action="{{ url_for('import_attendance') }}"
+                        enctype="multipart/form-data"
+                    >
+                        <input type="hidden" name="module_id" value="{{ selected_module.id }}">
+                        <input type="hidden" name="group_name" value="{{ selected_group }}">
+
+                        <div class="attendance-field">
+                            <label for="import_session_date">Date de la séance</label>
+                            <input
+                                type="date"
+                                id="import_session_date"
+                                name="session_date"
+                                value="{{ today }}"
+                                required
+                            >
+                        </div>
+                        <div class="attendance-field" style="margin-top:12px;">
+                            <label for="import_session_type">Type de séance</label>
+                            <select id="import_session_type" name="session_type" required>
+                                <option value="">Choisir le type</option>
+                                <option value="Cours">Cours</option>
+                                <option value="TD">TD</option>
+                                <option value="TP">TP</option>
+                            </select>
+                        </div>
+                        <div class="attendance-field" style="margin-top:12px;">
+                            <label for="attendance_excel">Fichier Excel (.xlsx)</label>
+                            <input
+                                type="file"
+                                id="attendance_excel"
+                                name="file"
+                                accept=".xlsx"
+                                required
+                            >
+                        </div>
+                        <button type="submit" class="attendance-btn" style="margin-top:14px;">
+                            Importer les présences
+                        </button>
+                    </form>
+                </div>
+            </section>
 
         {% else %}
 

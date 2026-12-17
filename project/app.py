@@ -4,18 +4,21 @@ import uuid
 import glob
 import shutil
 import unicodedata
+import math
 import requests
 from supabase import create_client
 ALLOWED_ATTENDANCE_EXTENSIONS = {'png', 'jpg', 'jpeg'}
 from difflib import SequenceMatcher
 from io import BytesIO
 from datetime import date, datetime
+from zipfile import BadZipFile
 
 from flask import (
     Flask, render_template, request, redirect,
     url_for, flash, send_from_directory, send_file, session
 )
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import cast, inspect, text
 from flask_login import (
     LoginManager, UserMixin, login_user, logout_user,
     login_required, current_user
@@ -24,7 +27,9 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.utils import get_column_letter
+from openpyxl import load_workbook
 
 
 # =====================================================
@@ -101,6 +106,10 @@ class Module(db.Model):
     name = db.Column(db.String(100), nullable=False)
     code = db.Column(db.String(50), nullable=False)
     semester = db.Column(db.String(50), nullable=False)
+    coefficient = db.Column(db.Float, nullable=False, default=1.0)
+    td_percentage = db.Column(db.Float, nullable=False, default=50.0)
+    academic_year = db.Column(db.String(50), nullable=False, default='')
+    speciality = db.Column(db.String(100), nullable=False, default='')
 
     teacher_id = db.Column(
         db.Integer,
@@ -328,6 +337,27 @@ class AbsenceJustification(db.Model):
 
 with app.app_context():
     db.create_all()
+    module_columns = {
+        column['name']
+        for column in inspect(db.engine).get_columns(Module.__tablename__)
+    }
+    with db.engine.begin() as connection:
+        if 'coefficient' not in module_columns:
+            connection.execute(text(
+                'ALTER TABLE module ADD COLUMN coefficient FLOAT NOT NULL DEFAULT 1.0'
+            ))
+        if 'td_percentage' not in module_columns:
+            connection.execute(text(
+                'ALTER TABLE module ADD COLUMN td_percentage FLOAT NOT NULL DEFAULT 50.0'
+            ))
+        if 'academic_year' not in module_columns:
+            connection.execute(text(
+                "ALTER TABLE module ADD COLUMN academic_year VARCHAR(50) NOT NULL DEFAULT ''"
+            ))
+        if 'speciality' not in module_columns:
+            connection.execute(text(
+                "ALTER TABLE module ADD COLUMN speciality VARCHAR(100) NOT NULL DEFAULT ''"
+            ))
 
 
 @login_manager.user_loader
@@ -524,6 +554,64 @@ def dashboard():
 # MODULE MANAGEMENT
 # =====================================================
 
+def get_module_metadata_options(teacher_id):
+    years = [
+        value for (value,) in db.session.query(Module.academic_year)
+        .filter(
+            Module.teacher_id == teacher_id,
+            Module.academic_year != ''
+        )
+        .distinct()
+        .order_by(Module.academic_year)
+        .all()
+    ]
+    specialities = [
+        value for (value,) in db.session.query(Module.speciality)
+        .filter(
+            Module.teacher_id == teacher_id,
+            Module.speciality != ''
+        )
+        .distinct()
+        .order_by(Module.speciality)
+        .all()
+    ]
+    return years, specialities
+
+
+def apply_module_metadata_filters(query, academic_year, speciality):
+    if academic_year:
+        query = query.filter(Module.academic_year.ilike(f'%{academic_year}%'))
+    if speciality:
+        query = query.filter(Module.speciality.ilike(f'%{speciality}%'))
+    return query
+
+
+def student_enrollment_query(
+    teacher_id,
+    search='',
+    module_id=None,
+    academic_year='',
+    speciality=''
+):
+    query = (
+        Enrollment.query
+        .join(Module)
+        .join(Student)
+        .filter(Module.teacher_id == teacher_id)
+    )
+    query = apply_module_metadata_filters(query, academic_year, speciality)
+
+    if search:
+        query = query.filter(db.or_(
+            Student.matricule.ilike(f'%{search}%'),
+            Student.first_name.ilike(f'%{search}%'),
+            Student.last_name.ilike(f'%{search}%')
+        ))
+    if module_id:
+        query = query.filter(Enrollment.module_id == module_id)
+    return query
+
+
 @app.route('/modules', methods=['GET', 'POST'])
 @login_required
 def modules():
@@ -531,15 +619,37 @@ def modules():
         name = request.form.get('name', '').strip()
         code = request.form.get('code', '').strip()
         semester = request.form.get('semester', '').strip()
+        academic_year = request.form.get('academic_year', '').strip()
+        speciality = request.form.get('speciality', '').strip()
+        try:
+            coefficient = float(request.form.get('coefficient', ''))
+            td_percentage = float(request.form.get('td_percentage', ''))
+        except ValueError:
+            flash('Veuillez saisir un coefficient et un pourcentage valides.', 'danger')
+            return redirect(url_for('modules'))
 
-        if not name or not code or not semester:
+        if not math.isfinite(coefficient) or coefficient <= 0:
+            flash('Le coefficient doit être supérieur à 0.', 'danger')
+            return redirect(url_for('modules'))
+        if not math.isfinite(td_percentage) or not 0 <= td_percentage <= 100:
+            flash('Le pourcentage TD doit être compris entre 0 et 100.', 'danger')
+            return redirect(url_for('modules'))
+
+        if not all([name, code, semester, academic_year, speciality]):
             flash('Veuillez remplir tous les champs.', 'danger')
+            return redirect(url_for('modules'))
+        if len(academic_year) > 50 or len(speciality) > 100:
+            flash('Année ou spécialité trop longue.', 'danger')
             return redirect(url_for('modules'))
 
         module = Module(
             name=name,
             code=code,
             semester=semester,
+            coefficient=coefficient,
+            td_percentage=td_percentage,
+            academic_year=academic_year,
+            speciality=speciality,
             teacher_id=current_user.id
         )
 
@@ -549,11 +659,27 @@ def modules():
         flash('Module ajouté avec succès !', 'success')
         return redirect(url_for('modules'))
 
-    modules_list = Module.query.filter_by(
-        teacher_id=current_user.id
-    ).order_by(Module.name).all()
+    selected_academic_year = request.args.get('academic_year', '').strip()
+    selected_speciality = request.args.get('speciality', '').strip()
+    modules_query = Module.query.filter_by(teacher_id=current_user.id)
+    modules_query = apply_module_metadata_filters(
+        modules_query,
+        selected_academic_year,
+        selected_speciality
+    )
+    modules_list = modules_query.order_by(Module.name).all()
+    academic_year_options, speciality_options = get_module_metadata_options(
+        current_user.id
+    )
 
-    return render_template('modules.html', modules=modules_list)
+    return render_template(
+        'modules.html',
+        modules=modules_list,
+        academic_year_options=academic_year_options,
+        speciality_options=speciality_options,
+        selected_academic_year=selected_academic_year,
+        selected_speciality=selected_speciality
+    )
 
 
 # =====================================================
@@ -572,9 +698,39 @@ def edit_module(module_id):
         name = request.form.get('name', '').strip()
         code = request.form.get('code', '').strip()
         semester = request.form.get('semester', '').strip()
+        academic_year = request.form.get('academic_year', '').strip()
+        speciality = request.form.get('speciality', '').strip()
+        try:
+            coefficient = float(request.form.get('coefficient', ''))
+            td_percentage = float(request.form.get('td_percentage', ''))
+        except ValueError:
+            flash('Veuillez saisir un coefficient et un pourcentage valides.', 'danger')
+            return redirect(url_for(
+                'edit_module',
+                module_id=module.id
+            ))
 
-        if not all([name, code, semester]):
+        if not math.isfinite(coefficient) or coefficient <= 0:
+            flash('Le coefficient doit être supérieur à 0.', 'danger')
+            return redirect(url_for(
+                'edit_module',
+                module_id=module.id
+            ))
+        if not math.isfinite(td_percentage) or not 0 <= td_percentage <= 100:
+            flash('Le pourcentage TD doit être compris entre 0 et 100.', 'danger')
+            return redirect(url_for(
+                'edit_module',
+                module_id=module.id
+            ))
+
+        if not all([name, code, semester, academic_year, speciality]):
             flash("Veuillez remplir tous les champs.", "danger")
+            return redirect(url_for(
+                'edit_module',
+                module_id=module.id
+            ))
+        if len(academic_year) > 50 or len(speciality) > 100:
+            flash("Année ou spécialité trop longue.", "danger")
             return redirect(url_for(
                 'edit_module',
                 module_id=module.id
@@ -583,6 +739,10 @@ def edit_module(module_id):
         module.name = name
         module.code = code
         module.semester = semester
+        module.coefficient = coefficient
+        module.td_percentage = td_percentage
+        module.academic_year = academic_year
+        module.speciality = speciality
 
         try:
             db.session.commit()
@@ -598,9 +758,14 @@ def edit_module(module_id):
         flash("Module modifi\u00e9 avec succ\u00e8s !", "success")
         return redirect(url_for('modules'))
 
+    academic_year_options, speciality_options = get_module_metadata_options(
+        current_user.id
+    )
     return render_template(
         'edit_module.html',
-        module=module
+        module=module,
+        academic_year_options=academic_year_options,
+        speciality_options=speciality_options
     )
 
 
@@ -745,38 +910,228 @@ def students():
 
     search = request.args.get('search', '').strip()
     selected_module_id = request.args.get('module_id', type=int)
+    selected_academic_year = request.args.get('academic_year', '').strip()
+    selected_speciality = request.args.get('speciality', '').strip()
 
-    query = (
-        Enrollment.query
-        .join(Module)
-        .join(Student)
-        .filter(Module.teacher_id == current_user.id)
-    )
-
-    if search:
-        query = query.filter(db.or_(
-            Student.matricule.ilike(f'%{search}%'),
-            Student.first_name.ilike(f'%{search}%'),
-            Student.last_name.ilike(f'%{search}%')
-        ))
-
-    if selected_module_id:
-        query = query.filter(
-            Enrollment.module_id == selected_module_id
-        )
-
-    enrollments = query.order_by(
+    enrollments = student_enrollment_query(
+        current_user.id,
+        search=search,
+        module_id=selected_module_id,
+        academic_year=selected_academic_year,
+        speciality=selected_speciality
+    ).order_by(
         Student.last_name,
         Student.first_name
     ).all()
 
+    academic_year_options, speciality_options = get_module_metadata_options(
+        current_user.id
+    )
     return render_template(
         'students.html',
         modules=teacher_modules,
         enrollments=enrollments,
         search=search,
-        selected_module_id=selected_module_id
+        selected_module_id=selected_module_id,
+        academic_year_options=academic_year_options,
+        speciality_options=speciality_options,
+        selected_academic_year=selected_academic_year,
+        selected_speciality=selected_speciality
     )
+
+
+@app.route('/students/export')
+@login_required
+def export_students():
+    search = request.args.get('search', '').strip()
+    module_id = request.args.get('module_id', type=int)
+    academic_year = request.args.get('academic_year', '').strip()
+    speciality = request.args.get('speciality', '').strip()
+    enrollments = student_enrollment_query(
+        current_user.id,
+        search=search,
+        module_id=module_id,
+        academic_year=academic_year,
+        speciality=speciality
+    ).order_by(Student.last_name, Student.first_name).all()
+
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.title = 'Étudiants'
+    append_safe_excel_row(
+        worksheet,
+        ['Matricule', 'Nom', 'Prénom']
+    )
+    exported_student_ids = set()
+    for enrollment in enrollments:
+        student = enrollment.student
+        if student.id in exported_student_ids:
+            continue
+        exported_student_ids.add(student.id)
+        append_safe_excel_row(
+            worksheet,
+            [student.matricule, student.last_name, student.first_name]
+        )
+    style_excel_export(worksheet)
+
+    output = BytesIO()
+    workbook.save(output)
+    output.seek(0)
+    return send_file(
+        output,
+        as_attachment=True,
+        download_name='Liste_etudiants.xlsx',
+        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    )
+
+
+@app.route('/students/import', methods=['POST'])
+@login_required
+def import_students():
+    module_id = request.form.get('module_id', type=int)
+    group_name = request.form.get('group_name', '').strip()
+    module = Module.query.filter_by(
+        id=module_id,
+        teacher_id=current_user.id
+    ).first()
+    redirect_url = url_for('students')
+
+    if not module:
+        flash('Module invalide.', 'danger')
+        return redirect(redirect_url)
+    if not group_name or len(group_name) > 50:
+        flash('Veuillez saisir un groupe valide (50 caractères maximum).', 'danger')
+        return redirect(redirect_url)
+
+    workbook = None
+    imported_students = []
+    seen_matricules = set()
+    try:
+        workbook, worksheet, header = load_uploaded_excel()
+        validate_excel_header(
+            header,
+            ['Matricule', 'Nom', 'Prénom']
+        )
+        for row_number, row in enumerate(
+            worksheet.iter_rows(min_row=2, values_only=True),
+            start=2
+        ):
+            row = tuple(row) + (None,) * max(0, 3 - len(row))
+            if not any(value is not None and str(value).strip() for value in row):
+                continue
+
+            matricule = excel_matricule(row[0])
+            last_name = str(row[1] or '').strip()
+            first_name = str(row[2] or '').strip()
+            if not matricule or not last_name or not first_name:
+                raise ValueError(
+                    f'Matricule, nom et prénom requis à la ligne {row_number}.'
+                )
+            if len(matricule) > 50 or len(last_name) > 100 or len(first_name) > 100:
+                raise ValueError(
+                    f'Donnée trop longue à la ligne {row_number}.'
+                )
+            if matricule in seen_matricules:
+                raise ValueError(f'Matricule en double à la ligne {row_number}.')
+            seen_matricules.add(matricule)
+            imported_students.append((matricule, last_name, first_name))
+    except ValueError as error:
+        if workbook:
+            workbook.close()
+        flash(str(error), 'danger')
+        return redirect(redirect_url)
+
+    if workbook:
+        workbook.close()
+    if not imported_students:
+        flash('Le fichier ne contient aucun étudiant à importer.', 'danger')
+        return redirect(redirect_url)
+
+    matricules = [row[0] for row in imported_students]
+    students_by_matricule = {}
+    for offset in range(0, len(matricules), 500):
+        matching_students = Student.query.filter(
+            Student.matricule.in_(matricules[offset:offset + 500])
+        ).all()
+        students_by_matricule.update({
+            student.matricule: student
+            for student in matching_students
+        })
+    for matricule, last_name, first_name in imported_students:
+        student = students_by_matricule.get(matricule)
+        if student and (
+            student.last_name.casefold() != last_name.casefold()
+            or student.first_name.casefold() != first_name.casefold()
+        ):
+            flash(
+                f'Le matricule {matricule} existe déjà avec un autre nom.',
+                'danger'
+            )
+            return redirect(redirect_url)
+
+    existing_student_ids = [
+        student.id for student in students_by_matricule.values()
+    ]
+    existing_enrollments = set()
+    for offset in range(0, len(existing_student_ids), 500):
+        existing_enrollments.update(
+            enrollment.student_id
+            for enrollment in Enrollment.query.filter_by(
+                module_id=module.id
+            ).filter(
+                Enrollment.student_id.in_(
+                    existing_student_ids[offset:offset + 500]
+                )
+            ).all()
+        )
+
+    new_student_count = 0
+    new_enrollment_count = 0
+    skipped_enrollment_count = 0
+    try:
+        for matricule, last_name, first_name in imported_students:
+            student = students_by_matricule.get(matricule)
+            if not student:
+                student = Student(
+                    matricule=matricule,
+                    last_name=last_name,
+                    first_name=first_name
+                )
+                db.session.add(student)
+                db.session.flush()
+                students_by_matricule[matricule] = student
+                new_student_count += 1
+
+            if student.id in existing_enrollments:
+                skipped_enrollment_count += 1
+                continue
+
+            db.session.add(Enrollment(
+                student_id=student.id,
+                module_id=module.id,
+                group_name=group_name
+            ))
+            existing_enrollments.add(student.id)
+            new_enrollment_count += 1
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        app.logger.exception('Student spreadsheet import failed')
+        flash('Impossible d’enregistrer les étudiants importés.', 'danger')
+        return redirect(redirect_url)
+
+    flash(
+        f'{new_enrollment_count} inscription(s) importée(s), '
+        f'{new_student_count} nouveau(x) profil(s) créé(s), '
+        f'{skipped_enrollment_count} inscription(s) déjà existante(s) ignorée(s).',
+        'success'
+    )
+    return redirect(url_for(
+        'students',
+        module_id=module.id,
+        academic_year=module.academic_year,
+        speciality=module.speciality
+    ))
 
 
 # =====================================================
@@ -981,6 +1336,80 @@ def match_ocr_names(recognized_lines, enrollments):
 # ATTENDANCE MANAGEMENT
 # =====================================================
 
+def load_uploaded_excel():
+    uploaded_file = request.files.get('file')
+
+    if not uploaded_file or not uploaded_file.filename:
+        raise ValueError('Veuillez sélectionner un fichier Excel.')
+    if not uploaded_file.filename.lower().endswith('.xlsx'):
+        raise ValueError('Le fichier doit être au format .xlsx.')
+
+    try:
+        workbook = load_workbook(
+            uploaded_file.stream,
+            read_only=True,
+            data_only=True
+        )
+    except (BadZipFile, InvalidFileException, OSError, ValueError) as error:
+        raise ValueError('Le fichier Excel est illisible ou invalide.') from error
+
+    worksheet = workbook.active
+    if worksheet is None:
+        workbook.close()
+        raise ValueError('Le fichier Excel ne contient aucune feuille.')
+
+    header = next(
+        worksheet.iter_rows(min_row=1, max_row=1, values_only=True),
+        None
+    )
+    return workbook, worksheet, header
+
+
+def validate_excel_header(header, expected):
+    normalized_header = [
+        str(value or '').strip().casefold()
+        for value in (header or ())
+    ]
+    if normalized_header[:len(expected)] != [
+        value.casefold() for value in expected
+    ]:
+        raise ValueError(
+            'Les colonnes du fichier ne correspondent pas au modèle exporté.'
+        )
+
+
+def excel_matricule(value):
+    if value is None or isinstance(value, bool):
+        return ''
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def append_safe_excel_row(worksheet, values):
+    worksheet.append(values)
+    for cell in worksheet[worksheet.max_row]:
+        if isinstance(cell.value, str):
+            cell.data_type = 's'
+
+
+def style_excel_export(worksheet):
+    worksheet.freeze_panes = 'A2'
+    worksheet.auto_filter.ref = worksheet.dimensions
+
+    for cell in worksheet[1]:
+        cell.font = Font(bold=True, color='FFFFFF')
+        cell.fill = PatternFill(fill_type='solid', fgColor='142440')
+
+    for column in worksheet.columns:
+        column_letter = get_column_letter(column[0].column)
+        max_length = max(
+            (len(str(cell.value)) for cell in column if cell.value is not None),
+            default=0
+        )
+        worksheet.column_dimensions[column_letter].width = min(max_length + 4, 35)
+
+
 @app.route('/attendance', methods=['GET', 'POST'])
 @login_required
 def attendance():
@@ -1080,43 +1509,77 @@ def attendance():
             group_name=group_name
         ))
 
-    teacher_modules = Module.query.filter_by(
-        teacher_id=current_user.id
-    ).order_by(Module.name).all()
-
+    selected_academic_year = request.args.get('academic_year', '').strip()
+    selected_speciality = request.args.get('speciality', '').strip()
     selected_module_id = request.args.get('module_id', type=int)
     selected_group = request.args.get('group_name', '')
+    session_search = request.args.get('session_search', '').strip()
 
-    selected_module = None
+    modules_query = Module.query.filter_by(teacher_id=current_user.id)
+    modules_query = apply_module_metadata_filters(
+        modules_query,
+        selected_academic_year,
+        selected_speciality
+    )
+    teacher_modules = modules_query.order_by(Module.name).all()
+    selected_module = next(
+        (module for module in teacher_modules if module.id == selected_module_id),
+        None
+    )
+    if not selected_module:
+        selected_module_id = None
+        selected_group = ''
+
     groups = []
     enrollments = []
-
-    if selected_module_id:
-        selected_module = Module.query.filter_by(
-            id=selected_module_id,
-            teacher_id=current_user.id
-        ).first()
-
-        if selected_module:
-            groups = get_module_groups(selected_module.id)
-
-            if selected_group in groups:
-                enrollments = (
-                    Enrollment.query
-                    .filter_by(
-                        module_id=selected_module.id,
-                        group_name=selected_group
-                    )
-                    .join(Student)
-                    .order_by(
-                        Student.last_name,
-                        Student.first_name
-                    )
-                    .all()
+    if selected_module:
+        groups = get_module_groups(selected_module.id)
+        if selected_group in groups:
+            enrollments = (
+                Enrollment.query
+                .filter_by(
+                    module_id=selected_module.id,
+                    group_name=selected_group
                 )
-        else:
-            selected_module_id = None
-            selected_group = ''
+                .join(Student)
+                .order_by(Student.last_name, Student.first_name)
+                .all()
+            )
+
+    sessions_query = (
+        AttendanceSession.query
+        .join(Module)
+        .filter(Module.teacher_id == current_user.id)
+    )
+    sessions_query = apply_module_metadata_filters(
+        sessions_query,
+        selected_academic_year,
+        selected_speciality
+    )
+    if selected_module_id:
+        sessions_query = sessions_query.filter(
+            AttendanceSession.module_id == selected_module_id
+        )
+    if selected_group:
+        sessions_query = sessions_query.filter(
+            AttendanceSession.group_name == selected_group
+        )
+    if session_search:
+        search_pattern = f'%{session_search}%'
+        sessions_query = sessions_query.filter(db.or_(
+            Module.name.ilike(search_pattern),
+            Module.code.ilike(search_pattern),
+            AttendanceSession.group_name.ilike(search_pattern),
+            AttendanceSession.session_type.ilike(search_pattern),
+            cast(AttendanceSession.session_date, db.String).ilike(search_pattern)
+        ))
+    attendance_sessions = sessions_query.order_by(
+        AttendanceSession.session_date.desc(),
+        AttendanceSession.id.desc()
+    ).limit(100).all()
+    academic_year_options, speciality_options = get_module_metadata_options(
+        current_user.id
+    )
 
     return render_template(
         'attendance.html',
@@ -1126,8 +1589,264 @@ def attendance():
         groups=groups,
         selected_group=selected_group,
         enrollments=enrollments,
+        academic_year_options=academic_year_options,
+        speciality_options=speciality_options,
+        selected_academic_year=selected_academic_year,
+        selected_speciality=selected_speciality,
+        session_search=session_search,
+        attendance_sessions=attendance_sessions,
         today=date.today().isoformat()
     )
+
+
+@app.route('/attendance/export')
+@login_required
+def export_attendance():
+    module_id = request.args.get('module_id', type=int)
+    group_name = request.args.get('group_name', '').strip()
+    session_date_text = request.args.get('session_date', '')
+    session_type = request.args.get('session_type', '')
+
+    module = Module.query.filter_by(
+        id=module_id,
+        teacher_id=current_user.id
+    ).first()
+    if not module or group_name not in get_module_groups(module.id):
+        flash('Module ou groupe invalide.', 'danger')
+        return redirect(url_for('attendance'))
+
+    try:
+        session_date = date.fromisoformat(session_date_text)
+    except (ValueError, TypeError):
+        flash('Date invalide.', 'danger')
+        return redirect(url_for(
+            'attendance',
+            module_id=module.id,
+            group_name=group_name
+        ))
+    if session_type not in ['Cours', 'TD', 'TP']:
+        flash('Type de séance invalide.', 'danger')
+        return redirect(url_for(
+            'attendance',
+            module_id=module.id,
+            group_name=group_name
+        ))
+
+    enrollments = (
+        Enrollment.query
+        .filter_by(module_id=module.id, group_name=group_name)
+        .join(Student)
+        .order_by(Student.last_name, Student.first_name)
+        .all()
+    )
+    matching_sessions = AttendanceSession.query.filter_by(
+        module_id=module.id,
+        group_name=group_name,
+        session_date=session_date,
+        session_type=session_type
+    ).all()
+    if len(matching_sessions) > 1:
+        flash(
+            'Plusieurs séances correspondent à cette date et ce type. '
+            'Utilisez une date/type sans doublon.',
+            'danger'
+        )
+        return redirect(url_for(
+            'attendance',
+            module_id=module.id,
+            group_name=group_name
+        ))
+
+    saved_records = {
+        record.enrollment_id: record
+        for record in matching_sessions[0].records
+    } if matching_sessions else {}
+
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.title = 'Présences'
+    append_safe_excel_row(
+        worksheet,
+        ['Matricule', 'Nom', 'Prénom', 'Présence']
+    )
+    for enrollment in enrollments:
+        record = saved_records.get(enrollment.id)
+        append_safe_excel_row(worksheet, [
+            enrollment.student.matricule,
+            enrollment.student.last_name,
+            enrollment.student.first_name,
+            (
+                'Présent' if record.is_present else 'Absent'
+            ) if record else ''
+        ])
+    style_excel_export(worksheet)
+
+    output = BytesIO()
+    workbook.save(output)
+    output.seek(0)
+    filename = (
+        f'Presences_{secure_filename(module.code)}_'
+        f'{session_date.isoformat()}_{session_type}.xlsx'
+    )
+    return send_file(
+        output,
+        as_attachment=True,
+        download_name=filename,
+        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    )
+
+
+@app.route('/attendance/import', methods=['POST'])
+@login_required
+def import_attendance():
+    module_id = request.form.get('module_id', type=int)
+    group_name = request.form.get('group_name', '').strip()
+    session_date_text = request.form.get('session_date', '')
+    session_type = request.form.get('session_type', '')
+    module = Module.query.filter_by(
+        id=module_id,
+        teacher_id=current_user.id
+    ).first()
+    redirect_url = url_for(
+        'attendance',
+        module_id=module.id,
+        group_name=group_name
+    ) if module else url_for('attendance')
+
+    if not module or group_name not in get_module_groups(module.id):
+        flash('Module ou groupe invalide.', 'danger')
+        return redirect(redirect_url)
+    try:
+        session_date = date.fromisoformat(session_date_text)
+    except (ValueError, TypeError):
+        flash('Date invalide.', 'danger')
+        return redirect(redirect_url)
+    if session_type not in ['Cours', 'TD', 'TP']:
+        flash('Type de séance invalide.', 'danger')
+        return redirect(redirect_url)
+
+    enrollments = Enrollment.query.filter_by(
+        module_id=module.id,
+        group_name=group_name
+    ).join(Student).all()
+    enrollments_by_matricule = {
+        enrollment.student.matricule: enrollment
+        for enrollment in enrollments
+    }
+
+    workbook = None
+    attendance_updates = []
+    ignored_rows = 0
+    seen_matricules = set()
+    try:
+        workbook, worksheet, header = load_uploaded_excel()
+        validate_excel_header(
+            header,
+            ['Matricule', 'Nom', 'Prénom', 'Présence']
+        )
+
+        for row_number, row in enumerate(
+            worksheet.iter_rows(min_row=2, values_only=True),
+            start=2
+        ):
+            row = tuple(row) + (None,) * max(0, 4 - len(row))
+            if not any(value is not None and str(value).strip() for value in row):
+                continue
+
+            matricule = excel_matricule(row[0])
+            if not matricule:
+                raise ValueError(f'Matricule manquant à la ligne {row_number}.')
+            if matricule in seen_matricules:
+                raise ValueError(f'Matricule en double à la ligne {row_number}.')
+            seen_matricules.add(matricule)
+
+            enrollment = enrollments_by_matricule.get(matricule)
+            if not enrollment:
+                ignored_rows += 1
+                continue
+
+            status = str(row[3] or '').strip().casefold()
+            if not status:
+                continue
+            if status in ('présent', 'present'):
+                is_present = True
+            elif status == 'absent':
+                is_present = False
+            else:
+                raise ValueError(
+                    f'Statut invalide à la ligne {row_number}: '
+                    'utilisez Présent ou Absent.'
+                )
+            attendance_updates.append((enrollment, is_present))
+    except ValueError as error:
+        if workbook:
+            workbook.close()
+        flash(str(error), 'danger')
+        return redirect(redirect_url)
+
+    if workbook:
+        workbook.close()
+    if not attendance_updates:
+        flash('Aucun statut correspondant à un étudiant du groupe.', 'danger')
+        return redirect(redirect_url)
+
+    matching_sessions = AttendanceSession.query.filter_by(
+        module_id=module.id,
+        group_name=group_name,
+        session_date=session_date,
+        session_type=session_type
+    ).all()
+    if len(matching_sessions) > 1:
+        flash(
+            'Plusieurs séances correspondent à cette date et ce type; '
+            'aucune donnée n’a été importée.',
+            'danger'
+        )
+        return redirect(redirect_url)
+
+    try:
+        attendance_session = (
+            matching_sessions[0] if matching_sessions else AttendanceSession(
+                module_id=module.id,
+                session_date=session_date,
+                session_type=session_type,
+                group_name=group_name
+            )
+        )
+        if not matching_sessions:
+            db.session.add(attendance_session)
+            db.session.flush()
+
+        existing_records = {
+            record.enrollment_id: record
+            for record in attendance_session.records
+        }
+        for enrollment, is_present in attendance_updates:
+            record = existing_records.get(enrollment.id)
+            if record:
+                record.is_present = is_present
+            else:
+                db.session.add(AttendanceRecord(
+                    session_id=attendance_session.id,
+                    enrollment_id=enrollment.id,
+                    is_present=is_present
+                ))
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        app.logger.exception('Attendance spreadsheet import failed')
+        flash('Impossible d’enregistrer les présences importées.', 'danger')
+        return redirect(redirect_url)
+
+    flash(
+        f'{len(attendance_updates)} présence(s) importée(s).'
+        + (
+            f' {ignored_rows} ligne(s) hors de ce groupe ignorée(s).'
+            if ignored_rows else ''
+        ),
+        'success'
+    )
+    return redirect(redirect_url)
 
 
 # =====================================================
@@ -1740,10 +2459,18 @@ def grades():
             group_name=group_name
         ))
 
-    teacher_modules = Module.query.filter_by(
-        teacher_id=current_user.id
-    ).order_by(Module.name).all()
-
+    selected_academic_year = request.args.get('academic_year', '').strip()
+    selected_speciality = request.args.get('speciality', '').strip()
+    modules_query = Module.query.filter_by(teacher_id=current_user.id)
+    modules_query = apply_module_metadata_filters(
+        modules_query,
+        selected_academic_year,
+        selected_speciality
+    )
+    teacher_modules = modules_query.order_by(Module.name).all()
+    academic_year_options, speciality_options = get_module_metadata_options(
+        current_user.id
+    )
     selected_module_id = request.args.get(
         'module_id',
         type=int
@@ -1754,40 +2481,29 @@ def grades():
         ''
     )
 
-    selected_module = None
+    selected_module = next(
+        (module for module in teacher_modules if module.id == selected_module_id),
+        None
+    )
     groups = []
     enrollments = []
 
-    if selected_module_id:
-
-        selected_module = Module.query.filter_by(
-            id=selected_module_id,
-            teacher_id=current_user.id
-        ).first()
-
-        if selected_module:
-
-            groups = get_module_groups(selected_module.id)
-
-            if selected_group in groups:
-
-                enrollments = (
-                    Enrollment.query
-                    .filter_by(
-                        module_id=selected_module.id,
-                        group_name=selected_group
-                    )
-                    .join(Student)
-                    .order_by(
-                        Student.last_name,
-                        Student.first_name
-                    )
-                    .all()
+    if selected_module:
+        groups = get_module_groups(selected_module.id)
+        if selected_group in groups:
+            enrollments = (
+                Enrollment.query
+                .filter_by(
+                    module_id=selected_module.id,
+                    group_name=selected_group
                 )
-
-        else:
-            selected_module_id = None
-            selected_group = ''
+                .join(Student)
+                .order_by(Student.last_name, Student.first_name)
+                .all()
+            )
+    else:
+        selected_module_id = None
+        selected_group = ''
 
     return render_template(
         'grades.html',
@@ -1796,8 +2512,191 @@ def grades():
         selected_module_id=selected_module_id,
         groups=groups,
         selected_group=selected_group,
-        enrollments=enrollments
+        enrollments=enrollments,
+        academic_year_options=academic_year_options,
+        speciality_options=speciality_options,
+        selected_academic_year=selected_academic_year,
+        selected_speciality=selected_speciality
     )
+
+
+@app.route('/grades/export')
+@login_required
+def export_grades():
+    module_id = request.args.get('module_id', type=int)
+    group_name = request.args.get('group_name', '').strip()
+    module = Module.query.filter_by(
+        id=module_id,
+        teacher_id=current_user.id
+    ).first()
+    if not module or group_name not in get_module_groups(module.id):
+        flash('Module ou groupe invalide.', 'danger')
+        return redirect(url_for('grades'))
+
+    enrollments = (
+        Enrollment.query
+        .filter_by(module_id=module.id, group_name=group_name)
+        .join(Student)
+        .order_by(Student.last_name, Student.first_name)
+        .all()
+    )
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.title = 'Notes'
+    append_safe_excel_row(
+        worksheet,
+        ['Matricule', 'Nom', 'Prénom', 'TD / 20', 'TP / 20', 'Examen / 20']
+    )
+
+    for enrollment in enrollments:
+        grade = enrollment.grade
+        append_safe_excel_row(worksheet, [
+            enrollment.student.matricule,
+            enrollment.student.last_name,
+            enrollment.student.first_name,
+            grade.td_grade if grade else None,
+            grade.tp_grade if grade else None,
+            grade.exam_grade if grade else None
+        ])
+    style_excel_export(worksheet)
+
+    output = BytesIO()
+    workbook.save(output)
+    output.seek(0)
+    filename = (
+        f'Notes_{secure_filename(module.code)}_'
+        f'{secure_filename(group_name)}.xlsx'
+    )
+    return send_file(
+        output,
+        as_attachment=True,
+        download_name=filename,
+        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    )
+
+
+@app.route('/grades/import', methods=['POST'])
+@login_required
+def import_grades():
+    module_id = request.form.get('module_id', type=int)
+    group_name = request.form.get('group_name', '').strip()
+    module = Module.query.filter_by(
+        id=module_id,
+        teacher_id=current_user.id
+    ).first()
+    redirect_url = url_for(
+        'grades',
+        module_id=module.id,
+        group_name=group_name
+    ) if module else url_for('grades')
+
+    if not module or group_name not in get_module_groups(module.id):
+        flash('Module ou groupe invalide.', 'danger')
+        return redirect(redirect_url)
+
+    enrollments = (
+        Enrollment.query
+        .filter_by(module_id=module.id, group_name=group_name)
+        .join(Student)
+        .all()
+    )
+    enrollments_by_matricule = {
+        enrollment.student.matricule: enrollment
+        for enrollment in enrollments
+    }
+
+    workbook = None
+    grade_updates = []
+    ignored_rows = 0
+    seen_matricules = set()
+    try:
+        workbook, worksheet, header = load_uploaded_excel()
+        validate_excel_header(
+            header,
+            ['Matricule', 'Nom', 'Prénom', 'TD / 20', 'TP / 20', 'Examen / 20']
+        )
+
+        for row_number, row in enumerate(
+            worksheet.iter_rows(min_row=2, values_only=True),
+            start=2
+        ):
+            row = tuple(row) + (None,) * max(0, 6 - len(row))
+            if not any(value is not None and str(value).strip() for value in row):
+                continue
+
+            matricule = excel_matricule(row[0])
+            if not matricule:
+                raise ValueError(f'Matricule manquant à la ligne {row_number}.')
+            if matricule in seen_matricules:
+                raise ValueError(f'Matricule en double à la ligne {row_number}.')
+            seen_matricules.add(matricule)
+
+            enrollment = enrollments_by_matricule.get(matricule)
+            if not enrollment:
+                ignored_rows += 1
+                continue
+
+            scores = []
+            for value in row[3:6]:
+                if value is None or value == '':
+                    scores.append(None)
+                    continue
+                if isinstance(value, bool):
+                    raise ValueError(
+                        f'Note invalide à la ligne {row_number}; '
+                        'les notes doivent être comprises entre 0 et 20.'
+                    )
+                try:
+                    score = float(value)
+                except (TypeError, ValueError) as error:
+                    raise ValueError(
+                        f'Note invalide à la ligne {row_number}; '
+                        'les notes doivent être comprises entre 0 et 20.'
+                    ) from error
+                if not math.isfinite(score) or not 0 <= score <= 20:
+                    raise ValueError(
+                        f'Note invalide à la ligne {row_number}; '
+                        'les notes doivent être comprises entre 0 et 20.'
+                    )
+                scores.append(score)
+            grade_updates.append((enrollment, scores))
+    except ValueError as error:
+        if workbook:
+            workbook.close()
+        flash(str(error), 'danger')
+        return redirect(redirect_url)
+
+    if workbook:
+        workbook.close()
+    if not grade_updates:
+        flash('Aucune ligne ne correspond à un étudiant du groupe.', 'danger')
+        return redirect(redirect_url)
+
+    try:
+        for enrollment, scores in grade_updates:
+            grade = Grade.query.filter_by(
+                enrollment_id=enrollment.id
+            ).first()
+            if not grade:
+                grade = Grade(enrollment_id=enrollment.id)
+                db.session.add(grade)
+            grade.td_grade, grade.tp_grade, grade.exam_grade = scores
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        app.logger.exception('Grade spreadsheet import failed')
+        flash('Impossible d’enregistrer les notes importées.', 'danger')
+        return redirect(redirect_url)
+
+    flash(
+        f'Notes importées pour {len(grade_updates)} étudiant(s).'
+        + (
+            f' {ignored_rows} ligne(s) hors de ce groupe ignorée(s).'
+            if ignored_rows else ''
+        ),
+        'success'
+    )
+    return redirect(redirect_url)
 
 
 # =====================================================
